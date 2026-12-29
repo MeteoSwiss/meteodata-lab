@@ -6,6 +6,7 @@ import datetime as dt
 import enum
 import hashlib
 import logging
+import numbers
 import os
 import re
 import typing
@@ -16,6 +17,7 @@ from uuid import UUID
 
 # Third-party
 import earthkit.data as ekd  # type: ignore
+import numpy as np
 import pydantic
 import pydantic.dataclasses as pdc
 import xarray as xr
@@ -325,6 +327,34 @@ def _geo_coords(uuid: UUID, collection: Collection) -> dict[str, xr.DataArray]:
     return {"lon": ds["CLON"].squeeze(), "lat": ds["CLAT"].squeeze()}
 
 
+def _clean_netcdf_attrs(field: xr.DataArray) -> xr.DataArray:
+    """Remove attributes that cannot be serialized by xarray to NetCDF.
+
+    Earthkit metadata can contain wrapper objects and dictionaries.  Those
+    values are useful while working with a field, but xarray rejects them when
+    writing NetCDF attributes.  Keep the scalar and array values supported by
+    the NetCDF serializer on the field and all of its coordinates.
+    """
+
+    def is_serializable(value: typing.Any) -> bool:
+        if isinstance(value, (str, bytes, numbers.Number, np.ndarray)):
+            return True
+        if isinstance(value, (list, tuple)):
+            return all(
+                isinstance(item, (str, bytes, numbers.Number, np.generic))
+                for item in value
+            )
+        return False
+
+    def clean(attrs: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        return {key: value for key, value in attrs.items() if is_serializable(value)}
+
+    field.attrs = clean(field.attrs)
+    for coordinate in field.coords.values():
+        coordinate.attrs = clean(coordinate.attrs)
+    return field
+
+
 def get_from_ogd(request: Request) -> xr.DataArray:
     """Get data from OGD.
 
@@ -355,11 +385,12 @@ def get_from_ogd(request: Request) -> xr.DataArray:
     asset_urls = get_asset_urls(request)
 
     source = data_source.URLDataSource(urls=asset_urls)
-    return grib_decoder.load(
+    result = grib_decoder.load(
         source,
         {"param": request.variable},
         geo_coords=partial(_geo_coords, collection=Collection(request.collection)),
     )[request.variable]
+    return _clean_netcdf_attrs(result)
 
 
 def download_from_ogd(request: Request, target: Path) -> None:

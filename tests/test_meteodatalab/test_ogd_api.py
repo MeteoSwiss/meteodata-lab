@@ -128,6 +128,41 @@ def test_get_from_ogd(mock_session: mock.MagicMock, data_dir: Path):
     assert observed.parameter["shortName"] == "T"
 
 
+def test_get_from_ogd_netcdf_attrs_are_serializable(tmp_path: Path):
+    class WrappedMetadata:
+        pass
+
+    lat = xr.DataArray(
+        [46.0], dims="cell", attrs={"metadata": WrappedMetadata(), "kept": "yes"}
+    )
+    field = xr.DataArray(
+        [280.0],
+        dims="cell",
+        coords={"lat": lat},
+        attrs={
+            "metadata": WrappedMetadata(),
+            "parameter": {"shortName": "T"},
+            "kept": "yes",
+        },
+    )
+
+    with mock.patch.object(ogd_api, "get_asset_urls", return_value=["local.grib"]):
+        with mock.patch.object(ogd_api.grib_decoder, "load", return_value={"T": field}):
+            observed = ogd_api.get_from_ogd(
+                ogd_api.Request(
+                    collection="ogd-forecasting-icon-ch2",
+                    variable="T",
+                    reference_datetime="2025-04-08T08:00:00Z",
+                    perturbed=False,
+                    horizon="P0DT1H",
+                )
+            )
+
+    observed.to_netcdf(tmp_path / "result.nc")
+    assert observed.attrs == {"kept": "yes"}
+    assert observed.coords["lat"].attrs == {"kept": "yes"}
+
+
 @pytest.mark.parametrize(
     "with_headers,valid_content,exc",
     [(True, True, None), (True, False, RuntimeError), (False, True, None)],
